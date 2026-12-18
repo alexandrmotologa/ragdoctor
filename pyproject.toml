@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ragdoctor"
+version = "0.1.0"
+description = "Production RAG knowledge-rot auditor: cross-document contradiction detector, dead-chunk analyzer, and A/B chunking simulator."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [
+  { name = "Alexandr Motologa" }
+]
+dependencies = [
+  "fastapi>=0.115.0,<1.0.0",
+  "uvicorn>=0.32.0,<1.0.0",
+  "pydantic>=2.9.0,<2.11.0",
+  "httpx>=0.27.2,<1.0.0",
+  "rich>=13.9.0,<14.0.0",
+  "typer>=0.12.5,<1.0.0",
+  "python-dotenv>=1.0.1,<2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0,<9.0.0",
+  "ruff>=0.8.0,<1.0.0",
+]
+
+[project.scripts]
+ragdoctor = "ragdoctor.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ragdoctor*"]
+
+[tool.setuptools.package-data]
+ragdoctor = ["sample_corpus/*", "sample_corpus/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
