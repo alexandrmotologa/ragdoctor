@@ -100,6 +100,7 @@ create table if not exists public.ragdoctor_audit_log (
 
 create index if not exists idx_ragdoctor_audits_ws_created on public.ragdoctor_audits (workspace_id, created_at desc);
 create index if not exists idx_ragdoctor_patches_ws_status on public.ragdoctor_patches (workspace_id, status, created_at desc);
+create index if not exists idx_ragdoctor_patches_audit_id on public.ragdoctor_patches (audit_id);
 create index if not exists idx_ragdoctor_audit_log_ws_created on public.ragdoctor_audit_log (workspace_id, created_at desc);
 
 alter table public.ragdoctor_workspaces enable row level security;

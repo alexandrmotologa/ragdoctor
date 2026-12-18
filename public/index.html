@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ragdoctor | Production RAG Knowledge-Rot Auditor</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2'%3E%3Cpath d='M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83'/%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-workspace">Skip to diagnostic workspace</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+          </svg>
+        </span>
+        <span class="brand-name">ragdoctor</span>
+        <span class="corpus-pill" id="header-corpus-pill">Loading corpus...</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="btn-load-sample">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+          <span>Load Sample KB</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="btn-export-md">
+          <span>Export Patch MD</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-export-json">
+          <span>Export CI JSON</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="subnav" aria-label="Diagnostic Views">
+    <div class="subnav-inner" role="tablist" aria-label="Audit Sections">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview">
+        <span>Conflicts &amp; Heatmap</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-gaps" id="tab-gaps" data-tab="gaps">
+        <span>Coverage Gaps &amp; Query</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-ab" id="tab-ab" data-tab="ab">
+        <span>A/B Chunk Simulator</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-upload" id="tab-upload" data-tab="upload">
+        <span>Upload &amp; Ledger</span>
+      </button>
+    </div>
+  </nav>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <main id="main-workspace" class="workspace">
+    <!-- Diagnostic Header Strip -->
+    <section class="health-banner" aria-label="Corpus Health Summary">
+      <div class="health-score-block">
+        <span class="health-label">RAG Health Score</span>
+        <div class="health-score-row">
+          <span class="health-number tabular" id="metric-health-score">--</span>
+          <span class="health-scale tabular">/ 100</span>
+          <span class="status-tag" id="metric-health-status">Pending</span>
+        </div>
+      </div>
+
+      <dl class="telemetry-strip">
+        <div class="telemetry-item">
+          <dt>Documents</dt>
+          <dd class="tabular" id="metric-docs">--</dd>
+        </div>
+        <div class="telemetry-item">
+          <dt>Dead Chunks</dt>
+          <dd class="tabular" id="metric-dead">--</dd>
+        </div>
+        <div class="telemetry-item">
+          <dt>Contradictions</dt>
+          <dd class="tabular text-coral" id="metric-conflicts">--</dd>
+        </div>
+        <div class="telemetry-item">
+          <dt>Coverage Gaps</dt>
+          <dd class="tabular text-amber" id="metric-gaps">--</dd>
+        </div>
+        <div class="telemetry-item">
+          <dt>Recall@5 / MRR</dt>
+          <dd class="tabular text-emerald" id="metric-recall">--</dd>
+        </div>
+      </dl>
+    </section>
+
+    <!-- Panel 1: Conflicts & Chunk Heatmap -->
+    <section id="panel-overview" class="tab-panel active" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="split-grid">
+        <!-- Left: Chunk Utilization Heatmap -->
+        <div class="panel">
+          <div class="panel-head">
+            <h1 class="panel-title">Chunk Utilization Grid</h1>
+            <div class="legend-inline" aria-label="Chunk status legend">
+              <span class="legend-chip"><i class="dot dot-hot"></i>Hot</span>
+              <span class="legend-chip"><i class="dot dot-warm"></i>Warm</span>
+              <span class="legend-chip"><i class="dot dot-dead"></i>Dead</span>
+            </div>
+          </div>
+
+          <div class="heatmap-grid" id="heatmap-grid" role="group" aria-label="Indexed chunks by retrieval frequency"></div>
+
+          <div class="chunk-inspector" id="chunk-inspector" aria-live="polite">
+            <div class="inspector-meta">
+              <span class="mono-tag" id="inspector-chunk-id">Select a chunk cell</span>
+              <span class="status-tag" id="inspector-chunk-status">--</span>
+            </div>
+            <p class="inspector-stats tabular" id="inspector-chunk-stats">Click any chunk block above to inspect lines, hits, and average similarity.</p>
+            <pre class="inspector-code" id="inspector-chunk-text"></pre>
+          </div>
+        </div>
+
+        <!-- Right: Side-by-Side Conflict Diff & Human Patch Gate -->
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Conflict Diff &amp; Patch Gate</h2>
+            <span class="mono-tag tabular" id="conflict-counter">0 conflicts</span>
+          </div>
+
+          <div class="conflict-list" id="conflict-list" role="listbox" aria-label="Detected contradictions"></div>
+
+          <div class="diff-viewer" id="diff-viewer">
+            <div class="diff-header">
+              <span class="mono-tag" id="diff-conflict-id">--</span>
+              <span class="status-tag" id="diff-conflict-severity">--</span>
+              <span class="diff-evidence" id="diff-evidence-summary">Select a conflict to inspect side-by-side clauses.</span>
+            </div>
+
+            <div class="diff-columns">
+              <article class="diff-pane">
+                <div class="diff-pane-head">
+                  <span class="mono-tag" id="diff-doc-a-name">Document A</span>
+                  <span class="mono-tag tabular" id="diff-doc-a-meta">--</span>
+                </div>
+                <blockquote class="diff-quote" id="diff-doc-a-quote">--</blockquote>
+              </article>
+
+              <article class="diff-pane">
+                <div class="diff-pane-head">
+                  <span class="mono-tag" id="diff-doc-b-name">Document B</span>
+                  <span class="mono-tag tabular" id="diff-doc-b-meta">--</span>
+                </div>
+                <blockquote class="diff-quote" id="diff-doc-b-quote">--</blockquote>
+              </article>
+            </div>
+
+            <form id="patch-gate-form" class="patch-form">
+              <div class="field-group">
+                <label for="patch-reconciled-text">Reconciled Policy Proposal</label>
+                <textarea id="patch-reconciled-text" rows="3" required></textarea>
+              </div>
+
+              <div class="form-row-two">
+                <div class="field-group">
+                  <label for="patch-operator-note">Reviewer Note (optional)</label>
+                  <input type="text" id="patch-operator-note" placeholder="Confirmed against 2026 policy" />
+                </div>
+                <div class="field-group">
+                  <label for="patch-webhook-url">Re-Index HTTPS Webhook (optional)</label>
+                  <input type="url" id="patch-webhook-url" placeholder="https://hooks.example.com/reindex" />
+                </div>
+              </div>
+
+              <div class="patch-actions">
+                <span class="patch-gate-status" id="patch-gate-status">Status: PENDING</span>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-danger" id="btn-reject-patch">
+                    <span>Reject Patch</span>
+                  </button>
+                  <button type="submit" class="btn btn-primary" id="btn-approve-patch">
+                    <span>Approve &amp; Sign Off</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 2: Coverage Gaps & Query Tester -->
+    <section id="panel-gaps" class="tab-panel" role="tabpanel" aria-labelledby="tab-gaps" hidden>
+      <div class="split-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Query Coverage Gaps</h2>
+            <span class="mono-tag tabular" id="gaps-threshold-label">Threshold &lt; 0.38</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Cluster</th>
+                  <th class="num">Best Score</th>
+                  <th class="num">Freq</th>
+                  <th>Unanswered Query</th>
+                </tr>
+              </thead>
+              <tbody id="gaps-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Live Retrieval Tester</h2>
+            <span class="mono-tag">BM25 + n-gram Cosine</span>
+          </div>
+
+          <form id="query-test-form" class="query-form">
+            <div class="field-group">
+              <label for="live-query-input">Test Query Against Indexed Corpus</label>
+              <div class="query-input-row">
+                <input
+                  type="text"
+                  id="live-query-input"
+                  value="How do I verify the X-Signature-256 HMAC webhook header?"
+                  required
+                />
+                <button type="submit" class="btn btn-primary" id="btn-run-query">
+                  <span>Run Query</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div class="query-results" id="query-results" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 3: A/B Chunking Simulator -->
+    <section id="panel-ab" class="tab-panel" role="tabpanel" aria-labelledby="tab-ab" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">A/B Chunking Simulator</h2>
+          <span class="mono-tag" id="ab-recommendation-pill">--</span>
+        </div>
+
+        <form id="ab-sim-form" class="ab-controls">
+          <fieldset class="ab-fieldset">
+            <legend>Strategy A (Baseline)</legend>
+            <div class="ab-inputs">
+              <div class="field-group">
+                <label for="ab-a-tokens">Chunk Tokens</label>
+                <input type="number" id="ab-a-tokens" min="32" max="2048" value="96" required />
+              </div>
+              <div class="field-group">
+                <label for="ab-a-overlap">Overlap</label>
+                <input type="number" id="ab-a-overlap" min="0" max="512" value="0" required />
+              </div>
+              <label class="checkbox-field" for="ab-a-headers">
+                <input type="checkbox" id="ab-a-headers" />
+                <span>Prefix Section Headers</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="ab-fieldset">
+            <legend>Strategy B (Candidate)</legend>
+            <div class="ab-inputs">
+              <div class="field-group">
+                <label for="ab-b-tokens">Chunk Tokens</label>
+                <input type="number" id="ab-b-tokens" min="32" max="2048" value="256" required />
+              </div>
+              <div class="field-group">
+                <label for="ab-b-overlap">Overlap</label>
+                <input type="number" id="ab-b-overlap" min="0" max="512" value="64" required />
+              </div>
+              <label class="checkbox-field" for="ab-b-headers">
+                <input type="checkbox" id="ab-b-headers" checked />
+                <span>Prefix Section Headers</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="ab-run-wrap">
+            <button type="submit" class="btn btn-primary" id="btn-run-ab">
+              <span>Simulate A/B</span>
+            </button>
+          </div>
+        </form>
+
+        <div class="ab-metrics-grid" id="ab-metrics-grid"></div>
+      </div>
+    </section>
+
+    <!-- Panel 4: Corpus Upload & Audit Ledger -->
+    <section id="panel-upload" class="tab-panel" role="tabpanel" aria-labelledby="tab-upload" hidden>
+      <div class="split-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Upload Custom Corpus</h2>
+            <span class="mono-tag">Max 4 MB / 60 files</span>
+          </div>
+
+          <form id="upload-audit-form" class="upload-form">
+            <div class="field-group">
+              <label for="upload-corpus-name">Corpus Name</label>
+              <input type="text" id="upload-corpus-name" value="custom-kb-audit" required />
+            </div>
+
+            <div class="field-group">
+              <label for="upload-doc-files">Knowledge Documents (MD, TXT, JSON, CSV)</label>
+              <input type="file" id="upload-doc-files" multiple accept=".md,.txt,.json,.csv" required />
+            </div>
+
+            <div class="field-group">
+              <label for="upload-query-file">Query Logs (JSON or CSV, optional)</label>
+              <input type="file" id="upload-query-file" accept=".json,.csv" />
+            </div>
+
+            <div class="form-row-two">
+              <div class="field-group">
+                <label for="upload-chunk-tokens">Chunk Tokens</label>
+                <input type="number" id="upload-chunk-tokens" min="32" max="2048" value="96" required />
+              </div>
+              <div class="field-group">
+                <label for="upload-min-score">Min Coverage Threshold</label>
+                <input type="number" id="upload-min-score" step="0.01" min="0.05" max="0.95" value="0.38" required />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="upload-gemini-key">Optional BYOK Gemini Key (memory only)</label>
+              <input type="password" id="upload-gemini-key" autocomplete="off" placeholder="AIza..." />
+            </div>
+
+            <button type="submit" class="btn btn-primary" id="btn-run-upload">
+              <span>Scan Uploaded Corpus</span>
+            </button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Audit History &amp; Runtime</h2>
+            <span class="mono-tag" id="storage-mode-pill">Mode: --</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Audit ID</th>
+                  <th>Corpus</th>
+                  <th class="num">Health</th>
+                  <th class="num">Conflicts</th>
+                  <th class="num">Dead %</th>
+                </tr>
+              </thead>
+              <tbody id="history-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
