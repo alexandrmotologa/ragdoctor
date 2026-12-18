@@ -24,6 +24,24 @@
       .replace(/'/g, "&#39;");
   }
 
+  function renderQuoteWithHighlight(el, quote, highlight) {
+    const safeQuote = escapeHtml(quote);
+    if (!highlight) {
+      el.innerHTML = safeQuote;
+      return;
+    }
+    const safeHl = escapeHtml(highlight);
+    const idx = safeQuote.toLowerCase().indexOf(safeHl.toLowerCase());
+    if (idx === -1) {
+      el.innerHTML = safeQuote;
+      return;
+    }
+    const before = safeQuote.slice(0, idx);
+    const match = safeQuote.slice(idx, idx + safeHl.length);
+    const after = safeQuote.slice(idx + safeHl.length);
+    el.innerHTML = `${before}<mark class="diff-highlight">${match}</mark>${after}`;
+  }
+
   function apiHeaders(extra = {}) {
     return {
       "X-Session-Key": sessionKey,
@@ -153,11 +171,19 @@
 
     document.getElementById("diff-doc-a-name").textContent = conflict.doc_a;
     document.getElementById("diff-doc-a-meta").textContent = `L${conflict.doc_a_line}${conflict.doc_a_year ? ` | ${conflict.doc_a_year}` : ""}`;
-    document.getElementById("diff-doc-a-quote").textContent = conflict.doc_a_quote;
+    renderQuoteWithHighlight(
+      document.getElementById("diff-doc-a-quote"),
+      conflict.doc_a_quote,
+      conflict.doc_a_highlight
+    );
 
     document.getElementById("diff-doc-b-name").textContent = conflict.doc_b;
     document.getElementById("diff-doc-b-meta").textContent = `L${conflict.doc_b_line}${conflict.doc_b_year ? ` | ${conflict.doc_b_year}` : ""}`;
-    document.getElementById("diff-doc-b-quote").textContent = conflict.doc_b_quote;
+    renderQuoteWithHighlight(
+      document.getElementById("diff-doc-b-quote"),
+      conflict.doc_b_quote,
+      conflict.doc_b_highlight
+    );
 
     const patch = state.patchesByConflict[conflict.conflict_id];
     document.getElementById("patch-reconciled-text").value = patch ? patch.reconciled_text : conflict.reconciled_proposal;
@@ -208,7 +234,7 @@
     tbody.innerHTML = "";
     const gaps = state.audit?.coverage_gaps || [];
     if (!gaps.length) {
-      tbody.innerHTML = `<tr><td colspan="4">All production queries exceeded the coverage threshold.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5">All production queries exceeded the coverage threshold.</td></tr>`;
       return;
     }
     gaps.forEach((g) => {
@@ -223,7 +249,18 @@
       tdFreq.textContent = String(g.frequency);
       const tdQuery = document.createElement("td");
       tdQuery.textContent = g.query;
-      tr.append(tdCluster, tdScore, tdFreq, tdQuery);
+      const tdAction = document.createElement("td");
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "btn btn-secondary btn-xs";
+      testBtn.innerHTML = `Test<span class="visually-hidden"> ${escapeHtml(g.query_id)}</span>`;
+      testBtn.addEventListener("click", () => {
+        const input = document.getElementById("live-query-input");
+        input.value = g.query;
+        runInteractiveQuery(new Event("submit"));
+      });
+      tdAction.appendChild(testBtn);
+      tr.append(tdCluster, tdScore, tdFreq, tdQuery, tdAction);
       tbody.appendChild(tr);
     });
   }
@@ -308,22 +345,20 @@
 
   async function loadInitialState() {
     try {
-      const [healthResp, latestResp, sampleResp] = await Promise.all([
+      const [healthResp, latestResp] = await Promise.all([
         fetch("/api/health", { headers: apiHeaders() }),
         fetch("/api/audit/latest", { headers: apiHeaders() }),
-        fetch("/api/sample", { headers: apiHeaders() }),
       ]);
       if (healthResp.ok) {
         const h = await healthResp.json();
         document.getElementById("storage-mode-pill").textContent = `Mode: ${h.storage_mode}`;
       }
-      if (sampleResp.ok) {
-        const s = await sampleResp.json();
-        state.documents = s.documents || [];
-        state.queries = s.queries || [];
-      }
       if (latestResp.ok) {
         const data = await latestResp.json();
+        if (data.corpus) {
+          state.documents = data.corpus.documents || [];
+          state.queries = data.corpus.queries || [];
+        }
         renderAll(data.audit, data.patches || [], data.history || []);
       }
     } catch (err) {
@@ -442,13 +477,14 @@
         wrap.textContent = "No matching chunks found.";
         return;
       }
+      const threshold = state.audit?.min_coverage_score ?? 0.38;
       data.hits.forEach((h, idx) => {
         const card = document.createElement("div");
         card.className = "hit-card";
         card.innerHTML = `
           <div class="hit-head">
             <span class="mono-tag">#${idx + 1} ${escapeHtml(h.doc_id)} | ${escapeHtml(h.section_heading)} (L${Number(h.start_line)}-${Number(h.end_line)})</span>
-            <span class="status-tag ${h.score >= 0.38 ? "status-good" : "status-bad"} tabular">score ${h.score.toFixed(3)} (BM25 ${h.bm25_norm.toFixed(2)} / Cos ${h.cosine_score.toFixed(2)})</span>
+            <span class="status-tag ${h.score >= threshold ? "status-good" : "status-bad"} tabular">score ${h.score.toFixed(3)} (BM25 ${h.bm25_norm.toFixed(2)} / Cos ${h.cosine_score.toFixed(2)})</span>
           </div>
           <p class="hit-snippet"></p>
         `;
@@ -492,6 +528,7 @@
             overlap_tokens: bOverlap,
             header_prefixed: bHeaders,
           },
+          min_coverage_score: state.audit?.min_coverage_score ?? 0.38,
         }),
       });
       if (!resp.ok) {
@@ -526,6 +563,8 @@
       }
       form.append("corpus_name", document.getElementById("upload-corpus-name").value.trim() || "uploaded-corpus");
       form.append("chunk_tokens", document.getElementById("upload-chunk-tokens").value);
+      form.append("overlap_tokens", document.getElementById("upload-overlap-tokens").value);
+      form.append("header_prefixed", document.getElementById("upload-header-prefixed").checked ? "true" : "false");
       form.append("min_coverage_score", document.getElementById("upload-min-score").value);
 
       const geminiKey = document.getElementById("upload-gemini-key").value.trim();
@@ -542,7 +581,11 @@
       }
       const audit = await resp.json();
       const latestResp = await fetch("/api/audit/latest", { headers: apiHeaders() });
-      const latestData = latestResp.ok ? await latestResp.json() : { history: [], patches: [] };
+      const latestData = latestResp.ok ? await latestResp.json() : { history: [], patches: [], corpus: null };
+      if (latestData.corpus) {
+        state.documents = latestData.corpus.documents || [];
+        state.queries = latestData.corpus.queries || [];
+      }
       renderAll(audit, latestData.patches || [], latestData.history || []);
       switchTab("overview");
       showToast(`Audited ${audit.doc_count} uploaded documents.`);
@@ -553,9 +596,28 @@
     }
   }
 
-  function downloadExport(format) {
+  async function downloadExport(format) {
     if (!state.audit) return;
-    window.location.href = `/api/export/${encodeURIComponent(state.audit.audit_id)}?format=${format}`;
+    try {
+      const resp = await fetch(
+        `/api/export/${encodeURIComponent(state.audit.audit_id)}?format=${encodeURIComponent(format)}`,
+        { headers: apiHeaders() }
+      );
+      if (!resp.ok) throw new Error("Export download failed.");
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = format === "json"
+        ? `ragdoctor_${state.audit.audit_id}.json`
+        : `ragdoctor_${state.audit.audit_id}_patches.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", () => {

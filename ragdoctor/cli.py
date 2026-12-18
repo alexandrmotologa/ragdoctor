@@ -15,6 +15,7 @@ from ragdoctor.chunker import load_corpus_from_directory, parse_queries_bytes
 from ragdoctor.engine import (
     build_ci_eval_json,
     load_sample_dataset,
+    query_corpus_interactive,
     render_patched_markdown,
     run_full_audit,
 )
@@ -159,6 +160,7 @@ def ab_test(
     b_overlap: Annotated[int, typer.Option("--b-overlap")] = 64,
     b_headers: Annotated[bool, typer.Option("--b-headers/--no-b-headers")] = True,
     top_k: Annotated[int, typer.Option("--top-k")] = 5,
+    json_out: Annotated[Path | None, typer.Option("--json-out", help="Write A/B metrics JSON artifact.")] = None,
 ) -> None:
     """Compare two chunking configurations on Recall@3, Recall@5, MRR, and Dead-Chunk Ratio."""
     try:
@@ -191,6 +193,54 @@ def ab_test(
 
     console.print(table)
     console.print(f"[bold cyan]Recommended Strategy:[/bold cyan] {result.recommended} ({result.rationale})")
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote A/B simulation JSON to {json_out}[/green]")
+
+
+@app.command("query")
+def query_cmd(
+    question: Annotated[str, typer.Argument(help="Search query to run against the corpus.")],
+    corpus: Annotated[Path | None, typer.Option("--corpus", "-c")] = None,
+    chunk_tokens: Annotated[int, typer.Option("--chunk-tokens", min=32, max=2048)] = 96,
+    overlap_tokens: Annotated[int, typer.Option("--overlap-tokens", min=0, max=512)] = 0,
+    header_prefixed: Annotated[bool, typer.Option("--header-prefixed")] = False,
+    top_k: Annotated[int, typer.Option("--top-k", min=1, max=20)] = 5,
+) -> None:
+    """Run an interactive BM25 + TF-IDF cosine lookup against the corpus."""
+    try:
+        corpus_label, docs, _ = _load_docs_and_queries(corpus, None)
+        hits = query_corpus_interactive(
+            documents=docs,
+            query_text=question,
+            config=ChunkConfig(
+                name=f"{chunk_tokens}/{overlap_tokens}",
+                chunk_tokens=chunk_tokens,
+                overlap_tokens=overlap_tokens,
+                header_prefixed=header_prefixed,
+            ),
+            top_k=top_k,
+        )
+    except (SecurityValidationError, ValueError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    qtable = Table(title=f"Top-{top_k} Retrieval Hits :: {corpus_label}", box=box.ROUNDED, show_lines=True, expand=True)
+    qtable.add_column("Rank", width=5, justify="right")
+    qtable.add_column("Score", width=8, justify="right")
+    qtable.add_column("Document / Section", ratio=2)
+    qtable.add_column("Snippet", ratio=3)
+    for idx, hit in enumerate(hits, start=1):
+        score_color = "green" if hit.score >= 0.38 else "red"
+        qtable.add_row(
+            str(idx),
+            f"[{score_color}]{hit.score:.3f}[/{score_color}]",
+            f"{hit.doc_id} (L{hit.start_line}-{hit.end_line})\n[dim]{hit.section_heading}[/dim]",
+            hit.snippet,
+        )
+    console.print(qtable)
 
 
 @app.command("export-patch")

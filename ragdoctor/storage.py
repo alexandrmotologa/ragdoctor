@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -12,7 +13,9 @@ from typing import Protocol
 
 import httpx
 
-from ragdoctor.models import AuditSummary, PatchRecord, PatchStatus
+from ragdoctor.models import AuditSummary, CorpusDocument, PatchRecord, PatchStatus, QueryLogEntry
+
+logger = logging.getLogger("ragdoctor.storage")
 
 
 class StorageBackend(Protocol):
@@ -20,8 +23,16 @@ class StorageBackend(Protocol):
 
     mode_name: str
 
-    def save_audit(self, session_key: str, audit: AuditSummary) -> None: ...
+    def save_audit(
+        self,
+        session_key: str,
+        audit: AuditSummary,
+        corpus_snapshot: dict | None = None,
+    ) -> None: ...
     def get_latest_audit(self, session_key: str) -> AuditSummary | None: ...
+    def get_corpus_snapshot(
+        self, session_key: str
+    ) -> tuple[list[CorpusDocument], list[QueryLogEntry]] | None: ...
     def get_audit(self, session_key: str, audit_id: str) -> AuditSummary | None: ...
     def list_audits(self, session_key: str, limit: int = 10) -> list[dict]: ...
     def save_patch_decision(self, session_key: str, audit_id: str | None, patch: PatchRecord) -> None: ...
@@ -38,17 +49,35 @@ class MemoryStore:
     def __init__(self) -> None:
         self._audits: dict[str, dict[str, AuditSummary]] = {}
         self._audit_order: dict[str, list[str]] = {}
+        self._snapshots: dict[str, dict] = {}
         self._patches: dict[str, dict[str, PatchRecord]] = {}
         self._rate_buckets: dict[str, int] = {}
         self._logs: list[dict] = []
 
-    def save_audit(self, session_key: str, audit: AuditSummary) -> None:
+    def save_audit(
+        self,
+        session_key: str,
+        audit: AuditSummary,
+        corpus_snapshot: dict | None = None,
+    ) -> None:
         self._audits.setdefault(session_key, {})[audit.audit_id] = audit
         order = self._audit_order.setdefault(session_key, [])
         if audit.audit_id not in order:
             order.append(audit.audit_id)
+        if corpus_snapshot is not None:
+            self._snapshots[session_key] = corpus_snapshot
         for p in audit.patches:
             self._patches.setdefault(session_key, {}).setdefault(p.conflict_id, p)
+
+    def get_corpus_snapshot(
+        self, session_key: str
+    ) -> tuple[list[CorpusDocument], list[QueryLogEntry]] | None:
+        snap = self._snapshots.get(session_key)
+        if not snap:
+            return None
+        docs = [CorpusDocument.model_validate(d) for d in snap.get("documents", [])]
+        queries = [QueryLogEntry.model_validate(q) for q in snap.get("queries", [])]
+        return (docs, queries) if docs else None
 
     def get_latest_audit(self, session_key: str) -> AuditSummary | None:
         order = self._audit_order.get(session_key, [])
@@ -166,6 +195,11 @@ class SqliteStore:
                     hit_count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (scope_key, window_bucket)
                 );
+                CREATE TABLE IF NOT EXISTS corpus_snapshots (
+                    session_key TEXT PRIMARY KEY,
+                    snapshot_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id TEXT PRIMARY KEY,
                     session_key TEXT NOT NULL,
@@ -178,7 +212,12 @@ class SqliteStore:
                 """
             )
 
-    def save_audit(self, session_key: str, audit: AuditSummary) -> None:
+    def save_audit(
+        self,
+        session_key: str,
+        audit: AuditSummary,
+        corpus_snapshot: dict | None = None,
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
@@ -197,6 +236,14 @@ class SqliteStore:
                     audit.created_at,
                 ),
             )
+            if corpus_snapshot is not None:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO corpus_snapshots (session_key, snapshot_json, updated_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (session_key, json.dumps(corpus_snapshot), datetime.now(UTC).isoformat()),
+                )
             for p in audit.patches:
                 conn.execute(
                     """
@@ -205,6 +252,21 @@ class SqliteStore:
                     """,
                     (p.conflict_id, session_key, audit.audit_id, p.model_dump_json()),
                 )
+
+    def get_corpus_snapshot(
+        self, session_key: str
+    ) -> tuple[list[CorpusDocument], list[QueryLogEntry]] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT snapshot_json FROM corpus_snapshots WHERE session_key = ?",
+                (session_key,),
+            ).fetchone()
+        if not row:
+            return None
+        snap = json.loads(row["snapshot_json"])
+        docs = [CorpusDocument.model_validate(d) for d in snap.get("documents", [])]
+        queries = [QueryLogEntry.model_validate(q) for q in snap.get("queries", [])]
+        return (docs, queries) if docs else None
 
     def get_latest_audit(self, session_key: str) -> AuditSummary | None:
         with self._connect() as conn:
@@ -340,12 +402,20 @@ class SupabaseStore:
         created.raise_for_status()
         return created.json()[0]["id"]
 
-    def save_audit(self, session_key: str, audit: AuditSummary) -> None:
-        self._fallback.save_audit(session_key, audit)
+    def save_audit(
+        self,
+        session_key: str,
+        audit: AuditSummary,
+        corpus_snapshot: dict | None = None,
+    ) -> None:
+        self._fallback.save_audit(session_key, audit, corpus_snapshot=corpus_snapshot)
+        summary_payload = audit.model_dump()
+        if corpus_snapshot is not None:
+            summary_payload["corpus_snapshot"] = corpus_snapshot
         try:
             with httpx.Client(timeout=6.0) as client:
                 ws_id = self._ensure_workspace(client, session_key)
-                client.post(
+                resp = client.post(
                     f"{self.base_url}/ragdoctor_audits",
                     headers=self.headers,
                     json={
@@ -357,11 +427,43 @@ class SupabaseStore:
                         "dead_chunk_ratio": audit.dead_chunk_ratio,
                         "contradiction_count": audit.contradiction_count,
                         "gap_count": audit.coverage_gap_count,
-                        "summary_json": audit.model_dump(),
+                        "summary_json": summary_payload,
                     },
                 )
-        except httpx.HTTPError:
-            pass
+                resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase save_audit failed (%s); kept in fallback memory.", exc.__class__.__name__)
+
+    def get_corpus_snapshot(
+        self, session_key: str
+    ) -> tuple[list[CorpusDocument], list[QueryLogEntry]] | None:
+        cached = self._fallback.get_corpus_snapshot(session_key)
+        if cached is not None:
+            return cached
+        try:
+            with httpx.Client(timeout=6.0) as client:
+                ws_id = self._ensure_workspace(client, session_key)
+                resp = client.get(
+                    f"{self.base_url}/ragdoctor_audits",
+                    headers=self.headers,
+                    params={
+                        "workspace_id": f"eq.{ws_id}",
+                        "select": "summary_json",
+                        "order": "created_at.desc",
+                        "limit": "1",
+                    },
+                )
+                if resp.status_code == 200 and resp.json():
+                    summary_json = resp.json()[0].get("summary_json") or {}
+                    snap = summary_json.get("corpus_snapshot")
+                    if isinstance(snap, dict):
+                        docs = [CorpusDocument.model_validate(d) for d in snap.get("documents", [])]
+                        queries = [QueryLogEntry.model_validate(q) for q in snap.get("queries", [])]
+                        if docs:
+                            return docs, queries
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase get_corpus_snapshot failed (%s).", exc.__class__.__name__)
+        return None
 
     def get_latest_audit(self, session_key: str) -> AuditSummary | None:
         try:
@@ -379,8 +481,8 @@ class SupabaseStore:
                 )
                 if resp.status_code == 200 and resp.json():
                     return AuditSummary.model_validate(resp.json()[0]["summary_json"])
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase get_latest_audit failed (%s); falling back to memory.", exc.__class__.__name__)
         return self._fallback.get_latest_audit(session_key)
 
     def get_audit(self, session_key: str, audit_id: str) -> AuditSummary | None:
@@ -574,8 +676,31 @@ class SupabaseStore:
                         "details": details,
                     },
                 )
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase append_audit_log failed (%s).", exc.__class__.__name__)
+
+
+def get_storage_diagnostics() -> dict[str, str | None]:
+    """Report configured vs active storage mode without exposing secrets."""
+    mode = (os.getenv("RAGDOCTOR_STORAGE_MODE") or "").strip().lower() or "auto"
+    supabase_url = (os.getenv("SUPABASE_URL") or "").strip()
+    supabase_key = (os.getenv("SUPABASE_ANON_KEY") or "").strip()
+    server_secret = (os.getenv("RAGDOCTOR_SERVER_SECRET") or "").strip()
+    missing = [
+        name
+        for name, val in (
+            ("SUPABASE_URL", supabase_url),
+            ("SUPABASE_ANON_KEY", supabase_key),
+            ("RAGDOCTOR_SERVER_SECRET", server_secret),
+        )
+        if not val
+    ]
+    if mode == "supabase" and missing:
+        return {
+            "configured_mode": mode,
+            "warning": f"Supabase requested but missing env vars: {', '.join(missing)}. Using fallback.",
+        }
+    return {"configured_mode": mode, "warning": None}
 
 
 def create_storage_backend() -> StorageBackend:

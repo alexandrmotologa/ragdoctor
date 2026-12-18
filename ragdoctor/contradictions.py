@@ -44,6 +44,7 @@ TOPIC_STOPWORDS = {
 }
 
 CONTENT_WORD_RE = re.compile(r"[a-z][a-z0-9_-]{2,}")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
 
 
 @dataclass
@@ -53,8 +54,9 @@ class _Clause:
     year: int | None
     text: str
     tokens: set[str]
-    numbers: dict[str, list[float]]
+    numbers: dict[str, list[tuple[float, str]]]
     polarity: int  # +1 affirmative, -1 negative, 0 neutral
+    polarity_span: str | None = None
 
 
 def _parse_float(raw: str) -> float | None:
@@ -65,8 +67,8 @@ def _parse_float(raw: str) -> float | None:
         return None
 
 
-def _extract_unit_numbers(text: str) -> dict[str, list[float]]:
-    found: dict[str, list[float]] = {}
+def _extract_unit_numbers(text: str) -> dict[str, list[tuple[float, str]]]:
+    found: dict[str, list[tuple[float, str]]] = {}
     for unit, pattern in NUMERIC_PATTERNS:
         for match in pattern.finditer(text):
             raw_num = next((g for g in match.groups() if g is not None), None)
@@ -74,21 +76,18 @@ def _extract_unit_numbers(text: str) -> dict[str, list[float]]:
                 continue
             val = _parse_float(raw_num)
             if val is not None:
-                found.setdefault(unit, []).append(val)
+                found.setdefault(unit, []).append((val, match.group(0)))
     return found
 
 
-def _extract_polarity(text: str) -> int:
-    has_neg = bool(NEGATIVE_RE.search(text))
-    has_pos = bool(AFFIRMATIVE_RE.search(text))
-    if has_neg and not has_pos:
-        return -1
-    if has_neg and has_pos:
-        # Phrases like "must never" or "is not allowed" resolve to negative obligation.
-        return -1
-    if has_pos:
-        return 1
-    return 0
+def _extract_polarity(text: str) -> tuple[int, str | None]:
+    neg_match = NEGATIVE_RE.search(text)
+    pos_match = AFFIRMATIVE_RE.search(text)
+    if neg_match:
+        return -1, neg_match.group(0)
+    if pos_match:
+        return 1, pos_match.group(0)
+    return 0, None
 
 
 def _extract_clauses(doc: CorpusDocument) -> list[_Clause]:
@@ -98,30 +97,33 @@ def _extract_clauses(doc: CorpusDocument) -> list[_Clause]:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#") or len(stripped) < 18:
             continue
-        if HISTORICAL_MARKER_RE.search(stripped):
-            continue
-        numbers = _extract_unit_numbers(stripped)
-        polarity = _extract_polarity(stripped)
-        if not numbers and polarity == 0:
-            continue
-        tokens = {
-            t
-            for t in CONTENT_WORD_RE.findall(stripped.lower())
-            if t not in TOPIC_STOPWORDS and not t.isdigit()
-        }
-        if len(tokens) < 2:
-            continue
-        clauses.append(
-            _Clause(
-                doc_id=doc.doc_id,
-                line_no=line_no,
-                year=year,
-                text=stripped.lstrip("-* ").strip(),
-                tokens=tokens,
-                numbers=numbers,
-                polarity=polarity,
+        for sentence in SENTENCE_SPLIT_RE.split(stripped):
+            clean_sent = sentence.lstrip("-* ").strip()
+            if len(clean_sent) < 18 or HISTORICAL_MARKER_RE.search(clean_sent):
+                continue
+            numbers = _extract_unit_numbers(clean_sent)
+            polarity, polarity_span = _extract_polarity(clean_sent)
+            if not numbers and polarity == 0:
+                continue
+            tokens = {
+                t
+                for t in CONTENT_WORD_RE.findall(clean_sent.lower())
+                if t not in TOPIC_STOPWORDS and not t.isdigit()
+            }
+            if len(tokens) < 2:
+                continue
+            clauses.append(
+                _Clause(
+                    doc_id=doc.doc_id,
+                    line_no=line_no,
+                    year=year,
+                    text=clean_sent,
+                    tokens=tokens,
+                    numbers=numbers,
+                    polarity=polarity,
+                    polarity_span=polarity_span,
+                )
             )
-        )
     return clauses
 
 
@@ -180,33 +182,40 @@ def detect_contradictions(documents: list[CorpusDocument]) -> list[Contradiction
                         continue
 
                     # 1. Check unit-compatible numeric disagreement first.
-                    numeric_diff: tuple[str, float, float] | None = None
+                    numeric_diff: tuple[str, float, str, float, str] | None = None
                     for unit in set(c_a.numbers) & set(c_b.numbers):
-                        vals_a = c_a.numbers[unit]
-                        vals_b = c_b.numbers[unit]
+                        items_a = c_a.numbers[unit]
+                        items_b = c_b.numbers[unit]
+                        vals_a = [v for v, _ in items_a]
+                        vals_b = [v for v, _ in items_b]
                         if len(vals_a) == 1 and len(vals_b) == 1 and vals_a[0] != vals_b[0]:
-                            numeric_diff = (unit, vals_a[0], vals_b[0])
+                            numeric_diff = (unit, vals_a[0], items_a[0][1], vals_b[0], items_b[0][1])
                             break
                         if not set(vals_a) & set(vals_b):
-                            numeric_diff = (unit, vals_a[0], vals_b[0])
+                            numeric_diff = (unit, vals_a[0], items_a[0][1], vals_b[0], items_b[0][1])
                             break
 
                     conflict_type: ConflictType | None = None
                     severity = Severity.MEDIUM
                     detail = ""
+                    hl_a: str | None = None
+                    hl_b: str | None = None
 
                     if numeric_diff is not None:
-                        unit, v_a, v_b = numeric_diff
+                        unit, v_a, span_a, v_b, span_b = numeric_diff
                         detail = f"{unit}: {_format_num(v_a)} vs {_format_num(v_b)}"
+                        hl_a = span_a
+                        hl_b = span_b
+                        conflict_type = ConflictType.NUMERIC_CONFLICT
                         if c_a.year and c_b.year and c_a.year != c_b.year:
-                            conflict_type = ConflictType.NUMERIC_CONFLICT
                             severity = Severity.HIGH
                         else:
-                            conflict_type = ConflictType.NUMERIC_CONFLICT
                             severity = Severity.HIGH if unit in {"days", "eur", "usd", "percent"} else Severity.MEDIUM
                     elif c_a.polarity != 0 and c_b.polarity != 0 and c_a.polarity != c_b.polarity:
                         conflict_type = ConflictType.POLARITY_CONFLICT
                         detail = "affirmative vs negative requirement"
+                        hl_a = c_a.polarity_span
+                        hl_b = c_b.polarity_span
                         severity = Severity.HIGH if len(shared) >= 3 else Severity.MEDIUM
                     elif (
                         c_a.year
@@ -235,10 +244,12 @@ def detect_contradictions(documents: list[CorpusDocument]) -> list[Contradiction
                             doc_a_line=c_a.line_no,
                             doc_a_year=c_a.year,
                             doc_a_quote=c_a.text[:280],
+                            doc_a_highlight=hl_a,
                             doc_b=c_b.doc_id,
                             doc_b_line=c_b.line_no,
                             doc_b_year=c_b.year,
                             doc_b_quote=c_b.text[:280],
+                            doc_b_highlight=hl_b,
                             evidence_summary=f"Shared topics ({', '.join(shared[:4])}): {detail}",
                             reconciled_proposal=_build_deterministic_reconciliation(
                                 c_a, c_b, conflict_type, detail
@@ -246,6 +257,21 @@ def detect_contradictions(documents: list[CorpusDocument]) -> list[Contradiction
                             judge_source="deterministic",
                         )
                     )
+
+    # Suppress redundant STALE_DATE_SUPERSESSION alerts on document pairs with a concrete conflict.
+    primary_doc_pairs = {
+        tuple(sorted((f.doc_a, f.doc_b)))
+        for f in findings
+        if f.conflict_type in {ConflictType.NUMERIC_CONFLICT, ConflictType.POLARITY_CONFLICT}
+    }
+    findings = [
+        f
+        for f in findings
+        if not (
+            f.conflict_type == ConflictType.STALE_DATE_SUPERSESSION
+            and tuple(sorted((f.doc_a, f.doc_b))) in primary_doc_pairs
+        )
+    ]
 
     severity_order = {Severity.HIGH: 0, Severity.MEDIUM: 1, Severity.LOW: 2}
     findings.sort(key=lambda f: (severity_order[f.severity], f.doc_a, f.doc_a_line))

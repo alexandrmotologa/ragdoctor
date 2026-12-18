@@ -38,11 +38,13 @@ def test_sample_corpus_audit_detects_conflicts_dead_chunks_and_gaps():
 
     assert summary.doc_count == 14
     assert summary.chunk_count >= 14
-    assert summary.contradiction_count >= 3
+    # Exactly the 3 planted contradictions (redundant stale-year noise suppressed).
+    assert summary.contradiction_count == 3
 
     conflict_types = {c.conflict_type for c in summary.contradictions}
     assert ConflictType.NUMERIC_CONFLICT in conflict_types
     assert ConflictType.POLARITY_CONFLICT in conflict_types
+    assert all(c.doc_a_highlight and c.doc_b_highlight for c in summary.contradictions)
 
     # Dead chunks from archival SOAP, catering, and legal disclaimers must be detected.
     assert summary.dead_chunk_count > 0

@@ -99,10 +99,12 @@ class ContradictionFinding(BaseModel):
     doc_a_line: int
     doc_a_year: int | None = None
     doc_a_quote: str
+    doc_a_highlight: str | None = None
     doc_b: str
     doc_b_line: int
     doc_b_year: int | None = None
     doc_b_quote: str
+    doc_b_highlight: str | None = None
     evidence_summary: str
     reconciled_proposal: str
     judge_source: Literal["deterministic", "gemini"] = "deterministic"
@@ -189,7 +191,7 @@ class AuditRequest(BaseModel):
 class ABSimulationRequest(BaseModel):
     """Input payload for simulating two chunking strategies on the same corpus."""
 
-    documents: list[CorpusDocument] = Field(..., min_length=1, max_length=60)
+    documents: list[CorpusDocument] | None = Field(default=None, max_length=60)
     queries: list[QueryLogEntry] = Field(default_factory=list, max_length=500)
     config_a: ChunkConfig = Field(
         default_factory=lambda: ChunkConfig(
@@ -208,6 +210,7 @@ class ABSimulationRequest(BaseModel):
         )
     )
     top_k: int = Field(default=5, ge=1, le=20)
+    min_coverage_score: float = Field(default=0.38, ge=0.05, le=0.95)
 
 
 class PatchApprovalRequest(BaseModel):

@@ -121,3 +121,36 @@ def test_upload_endpoint_validates_extensions_and_runs_audit():
         files=[("files", ("evil.exe", b"MZ...", "application/octet-stream"))],
     )
     assert bad_ext.status_code == 422
+
+
+def test_upload_subfolder_disambiguation_and_cold_start_snapshot():
+    headers = {"X-Session-Key": "test-cold-start"}
+    resp = client.post(
+        "/api/audit/upload",
+        headers=headers,
+        files=[
+            ("files", ("hr/policy.md", b"# HR\nEquipment cap is EUR 1200 per year.", "text/markdown")),
+            ("files", ("sales/policy.md", b"# Sales\nEquipment cap is EUR 400 per year.", "text/markdown")),
+        ],
+        data={"corpus_name": "multi-folder", "overlap_tokens": "16", "header_prefixed": "true"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["doc_count"] == 2
+    assert body["contradiction_count"] == 1
+    assert body["chunk_config"]["overlap_tokens"] == 16
+    assert body["chunk_config"]["header_prefixed"] is True
+
+    # Simulate cold-start cache eviction: clear in-memory _session_corpora and ensure snapshot restores
+    from ragdoctor import server
+
+    server._session_corpora.pop("test-cold-start", None)
+    q_resp = client.post("/api/query", headers=headers, json={"query": "EUR 1200 equipment cap"})
+    assert q_resp.status_code == 200
+    hits = q_resp.json()["hits"]
+    assert hits[0]["doc_id"] == "hr/policy.md"
+
+    # Export with X-Session-Key header retrieves custom uploaded audit
+    exp = client.get(f"/api/export/{body['audit_id']}?format=json", headers=headers)
+    assert exp.status_code == 200
+    assert "multi-folder" in exp.text

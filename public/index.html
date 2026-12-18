@@ -215,6 +215,7 @@
                   <th class="num">Best Score</th>
                   <th class="num">Freq</th>
                   <th>Unanswered Query</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody id="gaps-table-body"></tbody>
@@ -337,9 +338,20 @@
                 <input type="number" id="upload-chunk-tokens" min="32" max="2048" value="96" required />
               </div>
               <div class="field-group">
+                <label for="upload-overlap-tokens">Overlap Tokens</label>
+                <input type="number" id="upload-overlap-tokens" min="0" max="512" value="0" required />
+              </div>
+            </div>
+
+            <div class="form-row-two">
+              <div class="field-group">
                 <label for="upload-min-score">Min Coverage Threshold</label>
                 <input type="number" id="upload-min-score" step="0.01" min="0.05" max="0.95" value="0.38" required />
               </div>
+              <label class="checkbox-field" for="upload-header-prefixed">
+                <input type="checkbox" id="upload-header-prefixed" />
+                <span>Prefix Section Headers</span>
+              </label>
             </div>
 
             <div class="field-group">

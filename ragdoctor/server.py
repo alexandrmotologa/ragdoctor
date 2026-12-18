@@ -50,7 +50,7 @@ from ragdoctor.security import (
     validate_corpus_documents,
     validate_public_webhook_url,
 )
-from ragdoctor.storage import create_storage_backend
+from ragdoctor.storage import create_storage_backend, get_storage_diagnostics
 
 load_dotenv()
 
@@ -89,9 +89,29 @@ def _client_ip(request: Request) -> str:
 
 def _ensure_session_corpus(session_key: str) -> tuple[list[CorpusDocument], list[QueryLogEntry]]:
     if session_key not in _session_corpora:
-        docs, queries = load_sample_dataset()
-        _session_corpora[session_key] = (docs, queries)
+        restored = storage.get_corpus_snapshot(session_key)
+        if restored is not None:
+            _session_corpora[session_key] = restored
+        else:
+            docs, queries = load_sample_dataset()
+            _session_corpora[session_key] = (docs, queries)
     return _session_corpora[session_key]
+
+
+def _sanitize_upload_doc_id(raw_filename: str, seen_ids: set[str]) -> str:
+    parts = [p for p in raw_filename.replace("\\", "/").split("/") if p and p not in {".", ".."}]
+    candidate = "/".join(parts) if parts else "untitled.txt"
+    if candidate not in seen_ids:
+        seen_ids.add(candidate)
+        return candidate
+    stem = Path(candidate).stem
+    suffix = Path(candidate).suffix
+    idx = 2
+    while f"{stem}_{idx}{suffix}" in seen_ids:
+        idx += 1
+    unique = f"{stem}_{idx}{suffix}"
+    seen_ids.add(unique)
+    return unique
 
 
 class InteractiveQueryRequest(BaseModel):
@@ -112,6 +132,7 @@ def health() -> dict:
         "status": "ok",
         "version": __version__,
         "storage_mode": storage.mode_name,
+        "storage_diagnostics": get_storage_diagnostics(),
         "ai_judge_configured": bool((os.getenv("GEMINI_API_KEY") or "").strip()),
         "limits": {
             "max_corpus_mb": MAX_CORPUS_BYTES // (1024 * 1024),
@@ -165,7 +186,11 @@ def run_audit(
         ai_allowed=ai_allowed,
     )
     _session_corpora[session_key] = (validated_docs, payload.queries)
-    storage.save_audit(session_key, summary)
+    snapshot = {
+        "documents": [d.model_dump() for d in validated_docs],
+        "queries": [q.model_dump() for q in payload.queries],
+    }
+    storage.save_audit(session_key, summary, corpus_snapshot=snapshot)
     storage.append_audit_log(
         session_key=session_key,
         event_type="AUDIT_COMPLETED",
@@ -204,13 +229,14 @@ async def upload_and_audit(
 
     docs: list[CorpusDocument] = []
     total_bytes = 0
+    seen_ids: set[str] = set()
     for up in files:
-        raw_name = Path(up.filename or "untitled.txt").name
-        ext = Path(raw_name).suffix.lower()
+        safe_id = _sanitize_upload_doc_id(up.filename or "untitled.txt", seen_ids)
+        ext = Path(safe_id).suffix.lower()
         if ext not in ALLOWED_DOC_EXTENSIONS:
             raise HTTPException(
                 status_code=422,
-                detail=f"Unsupported file extension for '{raw_name}'. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTENSIONS))}.",
+                detail=f"Unsupported file extension for '{safe_id}'. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTENSIONS))}.",
             )
         raw_bytes = await up.read()
         total_bytes += len(raw_bytes)
@@ -223,14 +249,14 @@ async def upload_and_audit(
         if len(text) > MAX_DOC_CHARS:
             raise HTTPException(
                 status_code=422,
-                detail=f"Document '{raw_name}' exceeds {MAX_DOC_CHARS:,} characters.",
+                detail=f"Document '{safe_id}' exceeds {MAX_DOC_CHARS:,} characters.",
             )
         docs.append(
             CorpusDocument(
-                doc_id=raw_name,
-                filename=raw_name,
+                doc_id=safe_id,
+                filename=safe_id,
                 content=text,
-                year=infer_document_year(raw_name, text),
+                year=infer_document_year(safe_id, text),
             )
         )
 
@@ -280,11 +306,24 @@ def get_latest_audit(
             )
         )
         _session_corpora[session_key] = (docs, queries)
-        storage.save_audit(session_key, latest)
+        storage.save_audit(
+            session_key,
+            latest,
+            corpus_snapshot={
+                "documents": [d.model_dump() for d in docs],
+                "queries": [q.model_dump() for q in queries],
+            },
+        )
+    else:
+        docs, queries = _ensure_session_corpus(session_key)
     return {
         "audit": latest.model_dump(),
         "patches": [p.model_dump() for p in storage.list_patches(session_key)],
         "history": storage.list_audits(session_key, limit=8),
+        "corpus": {
+            "documents": [d.model_dump() for d in docs],
+            "queries": [q.model_dump() for q in queries],
+        },
     }
 
 
@@ -315,15 +354,14 @@ def simulate_ab(
     x_session_key: Annotated[str | None, Header()] = None,
 ) -> ABComparisonResult:
     session_key = _resolve_session_key(x_session_key)
+    session_docs, session_queries = _ensure_session_corpus(session_key)
+    raw_docs = payload.documents if payload.documents else session_docs
     try:
-        docs = validate_corpus_documents(payload.documents)
+        docs = validate_corpus_documents(raw_docs)
     except SecurityValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    queries = payload.queries
-    if not queries:
-        _, session_queries = _ensure_session_corpus(session_key)
-        queries = session_queries
+    queries = payload.queries if payload.queries else session_queries
 
     return run_ab_simulation(
         documents=docs,
@@ -331,6 +369,7 @@ def simulate_ab(
         config_a=payload.config_a,
         config_b=payload.config_b,
         top_k=payload.top_k,
+        min_coverage_score=payload.min_coverage_score,
     )
 
 
@@ -395,9 +434,10 @@ def approve_patch(
 def export_audit_artifact(
     audit_id: str,
     format: str = "md",
+    session_key_param: str | None = None,
     x_session_key: Annotated[str | None, Header()] = None,
 ) -> PlainTextResponse:
-    session_key = _resolve_session_key(x_session_key)
+    session_key = _resolve_session_key(x_session_key or session_key_param)
     audit = storage.get_audit(session_key, audit_id) or storage.get_latest_audit(session_key)
     if audit is None:
         raise HTTPException(status_code=404, detail="Audit not found.")
