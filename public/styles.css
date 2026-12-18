@@ -942,10 +942,28 @@ textarea {
   }
 }
 
+@media (max-width: 900px) {
+  .health-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .telemetry-strip {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
   .telemetry-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
     width: 100%;
+  }
+
+  .telemetry-item dd {
+    font-size: 1rem;
+    white-space: normal;
   }
 
   .diff-columns,
