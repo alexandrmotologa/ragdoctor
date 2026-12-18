@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="squircle-clip">
+      <rect x="24" y="24" width="976" height="976" rx="220" />
+    </clipPath>
+    <linearGradient id="optic-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f5ff"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="emerald-core" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="slate-dark" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0b0f19"/>
+    </linearGradient>
+    <filter id="subtle-shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.12" />
+    </filter>
+  </defs>
+
+  <!-- Luxury White Squircle Container -->
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="#ffffff" stroke="#e2e8f0" stroke-width="6" />
+
+  <g clip-path="url(#squircle-clip)">
+    <g transform="translate(512, 512)" filter="url(#subtle-shadow)">
+
+      <!-- Hexagonal Architectural Gateway -->
+      <polygon points="0,-390 338,-195 338,195 0,390 -338,195 -338,-195"
+        fill="none" stroke="#0f172a" stroke-width="40" stroke-linejoin="round" />
+
+      <polygon points="0,-355 307,-177 307,177 0,355 -307,177 -307,-177"
+        fill="none" stroke="#00f5ff" stroke-width="4" opacity="0.4" stroke-dasharray="16, 12" />
+
+      <!-- Watertight Solid Base Silhouette of Diagnostic Owl -->
+      <path d="M 0,-255
+               L 72,-205 L 168,-245 L 196,-142 L 255,-40 L 235,120 L 145,255 L 0,305
+               L -145,255 L -235,120 L -255,-40 L -196,-142 L -168,-245 L -72,-205 Z"
+            fill="#0b0f19" />
+
+      <!-- Crown & Tufted Ear Horns -->
+      <polygon points="0,-255 72,-205 0,-130 -72,-205" fill="#1e293b" />
+      <polygon points="72,-205 168,-245 196,-142 115,-125" fill="#334155" />
+      <polygon points="-72,-205 -168,-245 -196,-142 -115,-125" fill="#1e293b" />
+      <polygon points="72,-205 115,-125 0,-130" fill="#475569" />
+      <polygon points="-72,-205 -115,-125 0,-130" fill="#334155" />
+
+      <!-- Facial Disc & Zygomatic Brow Plates -->
+      <polygon points="0,-130 115,-125 196,-142 225,-30 110,40 0,-25" fill="#1e293b" />
+      <polygon points="0,-130 -115,-125 -196,-142 -225,-30 -110,40 0,-25" fill="#0f172a" />
+
+      <!-- Eye Sockets (Angular Predatory Recesses) -->
+      <polygon points="28,-70 155,-105 188,-38 140,12 42,-10" fill="#0b0f19" />
+      <polygon points="-28,-70 -155,-105 -188,-38 -140,12 -42,-10" fill="#0b0f19" />
+
+      <!-- Diagnostic Almond Eyes (Cyan Optics with Vertical Slit Pupils) -->
+      <polygon points="48,-52 142,-82 162,-42 128,-8 58,-22" fill="url(#optic-cyan)" />
+      <polygon points="-48,-52 -142,-82 -162,-42 -128,-8 -58,-22" fill="url(#optic-cyan)" />
+      <polygon points="103,-68 114,-44 103,-18 92,-44" fill="#0b0f19" />
+      <polygon points="-103,-68 -114,-44 -103,-18 -92,-44" fill="#0b0f19" />
+
+      <!-- Hooked Raptor Beak (Silver-Slate + Charcoal Ridge) -->
+      <polygon points="0,-32 34,0 0,68" fill="#cbd5e1" />
+      <polygon points="0,-32 -34,0 0,68" fill="#94a3b8" />
+      <polygon points="0,30 16,52 0,88 -16,52" fill="#475569" />
+
+      <!-- Folded Wing Shoulders & Armor Chest -->
+      <polygon points="196,-142 255,-40 235,120 155,80 175,-30" fill="#334155" />
+      <polygon points="-196,-142 -255,-40 -235,120 -155,80 -175,-30" fill="#1e293b" />
+      <polygon points="110,40 175,-30 155,80 145,255 68,180" fill="#1e293b" />
+      <polygon points="-110,40 -175,-30 -155,80 -145,255 -68,180" fill="#0f172a" />
+
+      <!-- Chest Facets & Diagnostic Emerald Core -->
+      <polygon points="0,88 110,40 68,180 0,225" fill="#334155" />
+      <polygon points="0,88 -110,40 -68,180 0,225" fill="#1e293b" />
+      <polygon points="0,112 36,155 0,206 -36,155" fill="url(#emerald-core)" />
+      <polygon points="0,225 68,180 145,255 0,305" fill="#1e293b" />
+      <polygon points="0,225 -68,180 -145,255 0,305" fill="#0f172a" />
+
+    </g>
+  </g>
+</svg>

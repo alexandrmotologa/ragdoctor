@@ -116,9 +116,9 @@ def scan(
 
     if summary.contradictions:
         ctable = Table(title="Cross-Document Contradictions", box=box.ROUNDED, show_lines=True, expand=True)
-        ctable.add_column("ID", style="dim", width=15)
-        ctable.add_column("Sev", width=7)
-        ctable.add_column("Type", width=20)
+        ctable.add_column("ID", style="dim", no_wrap=True)
+        ctable.add_column("Sev", no_wrap=True)
+        ctable.add_column("Type")
         ctable.add_column("Doc A", ratio=2)
         ctable.add_column("Doc B", ratio=2)
         ctable.add_column("Evidence", ratio=2)
